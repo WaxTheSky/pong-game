@@ -3,277 +3,409 @@ import random
 import sys
 import pygame
 
+# Neon Pong V2.1
+# Controls:
+#   Player 1: W / S
+#   Player 2: Up / Down
+#   Space: Pause
+#   Enter: Select / Start
+#   R: Restart after a game
+#   Escape: Return to menu (or quit from menu)
+
 pygame.init()
-try:
-    pygame.mixer.init()
-except pygame.error:
-    pass
 
-W, H, FPS, WIN_SCORE = 1000, 600, 60, 7
-BG = (7, 9, 24)
-WHITE = (238, 247, 255)
-CYAN = (55, 235, 255)
-PINK = (255, 65, 190)
-PURPLE = (165, 105, 255)
-YELLOW = (255, 220, 80)
-MUTED = (115, 132, 165)
-PANEL = (17, 22, 46)
+WIDTH, HEIGHT = 1000, 620
+SCREEN = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("Neon Pong")
+CLOCK = pygame.time.Clock()
+FPS = 60
 
-screen = pygame.display.set_mode((W, H))
-pygame.display.set_caption("NEON PONG")
-clock = pygame.time.Clock()
-title_font = pygame.font.Font(None, 92)
-large_font = pygame.font.Font(None, 58)
-medium_font = pygame.font.Font(None, 34)
-small_font = pygame.font.Font(None, 23)
+BG = (8, 10, 25)
+GRID = (17, 22, 48)
+WHITE = (235, 245, 255)
+MUTED = (130, 150, 185)
+CYAN = (35, 235, 255)
+PINK = (255, 55, 190)
+PURPLE = (160, 90, 255)
+YELLOW = (255, 225, 75)
+GREEN = (80, 255, 160)
+RED = (255, 90, 100)
 
-def tone(frequency, duration=0.07):
-    try:
-        rate = 22050
-        samples = [int(4500 * math.sin(2 * math.pi * frequency * i / rate) *
-                       min(1, i / 250, (int(rate * duration) - i) / 450))
-                   for i in range(int(rate * duration))]
-        import array
-        return pygame.mixer.Sound(buffer=array.array("h", samples).tobytes())
-    except Exception:
-        return None
+PADDLE_W, PADDLE_H = 15, 105
+PADDLE_SPEED = 7
+BALL_SIZE = 16
+BASE_SPEED_X = 5.2
+BASE_SPEED_Y = 3.4
+WINNING_SCORE = 7
 
-sounds = {name: tone(freq, dur) for name, freq, dur in [
-    ("hit", 650, .05), ("wall", 340, .05), ("score", 220, .15),
-    ("power", 900, .12), ("win", 740, .28)]}
+FONT = pygame.font.Font(None, 64)
+MED_FONT = pygame.font.Font(None, 38)
+SMALL_FONT = pygame.font.Font(None, 25)
+TINY_FONT = pygame.font.Font(None, 20)
 
-def sfx(name):
-    if sounds.get(name):
-        try:
-            sounds[name].play()
-        except pygame.error:
-            pass
+left_paddle = pygame.Rect(42, HEIGHT // 2 - PADDLE_H // 2, PADDLE_W, PADDLE_H)
+right_paddle = pygame.Rect(WIDTH - 42 - PADDLE_W, HEIGHT // 2 - PADDLE_H // 2, PADDLE_W, PADDLE_H)
 
-def text(label, font, color, center):
-    image = font.render(label, True, color)
-    screen.blit(image, image.get_rect(center=center))
+POWERUP_TYPES = {
+    "SLOW": {"color": CYAN, "label": "SLOW", "duration": 6.0},
+    "FAST": {"color": YELLOW, "label": "FAST", "duration": 6.0},
+    "MULTI": {"color": PURPLE, "label": "MULTI", "duration": 0.0},
+    "INVIS": {"color": PINK, "label": "INVIS", "duration": 1.0},
+}
 
-def background(t):
-    screen.fill(BG)
-    for y in range(0, H, 5):
-        pygame.draw.line(screen, (10, 14, 31), (0, y), (W, y))
-    pygame.draw.line(screen, (38, 65, 100), (W // 2, 20), (W // 2, H - 20), 2)
-    for y in range(25, H - 20, 30):
-        pygame.draw.circle(screen, (45, 65, 95), (W // 2, y), 2)
+balls = []
+powerups = []
+spawn_timer = 0.0
+left_score = 0
+right_score = 0
+paused = False
+game_over = False
+scene = "menu"
+last_point_text = ""
+message_timer = 0.0
+active_effects = {1: [], 2: []}
 
-def button(rect, label, active=False):
-    color = CYAN if active else MUTED
-    pygame.draw.rect(screen, PANEL, rect, border_radius=9)
-    pygame.draw.rect(screen, color, rect, 2, border_radius=9)
-    text(label, medium_font, WHITE, rect.center)
 
-def fresh_ball(direction=None):
-    direction = direction if direction is not None else random.choice([-1, 1])
-    ball = pygame.Rect(W // 2 - 8, H // 2 - 8, 16, 16)
-    return ball, 5.2 * direction, random.choice([-3.5, -2.5, 2.5, 3.5])
+class Ball:
+    def __init__(self, x=None, y=None, direction=1, speed_scale=1.0, angle=None):
+        self.rect = pygame.Rect(0, 0, BALL_SIZE, BALL_SIZE)
+        self.rect.center = (WIDTH // 2 if x is None else x,
+                            HEIGHT // 2 if y is None else y)
+        self.direction = 1 if direction >= 0 else -1
+        self.speed_scale = speed_scale
+        self.vx = BASE_SPEED_X * self.direction * speed_scale
+        if angle is None:
+            angle = random.uniform(-0.55, 0.55)
+        self.vy = BASE_SPEED_Y * math.sin(angle) * speed_scale
+        if abs(self.vy) < 1.5 * speed_scale:
+            self.vy = random.choice([-1, 1]) * 1.5 * speed_scale
+        self.invisible_until = 0.0
+        self.effect_until = 0.0
+        self.effect_kind = None
+        self.trail = []
 
-def draw_menu(selection, t):
-    background(t)
-    text("NEON PONG", title_font, CYAN, (W // 2, 145))
-    text("TWO-PLAYER ARCADE", small_font, MUTED, (W // 2, 205))
-    labels = ["START GAME", "HOW TO PLAY", "QUIT"]
-    rects = [pygame.Rect(W // 2 - 145, 270 + i * 66, 290, 50) for i in range(3)]
-    for i, (r, label) in enumerate(zip(rects, labels)):
-        button(r, label, i == selection)
-    text("PLAYER 1: W / S      PLAYER 2: UP / DOWN", small_font, MUTED, (W // 2, 535))
-    return rects
+    def update(self, dt):
+        now = pygame.time.get_ticks() / 1000.0
+        if self.effect_until and now >= self.effect_until:
+            # Restore the ball's pre-effect velocity without changing its direction.
+            if self.speed_scale:
+                self.vx /= self.speed_scale
+                self.vy /= self.speed_scale
+            self.effect_until = 0.0
+            self.effect_kind = None
+            self.speed_scale = 1.0
 
-def draw_help(t):
-    background(t)
-    text("HOW TO PLAY", large_font, CYAN, (W // 2, 110))
+        self.rect.x += round(self.vx)
+        self.rect.y += round(self.vy)
+
+        if self.rect.top <= 14:
+            self.rect.top = 14
+            self.vy = abs(self.vy)
+        elif self.rect.bottom >= HEIGHT - 14:
+            self.rect.bottom = HEIGHT - 14
+            self.vy = -abs(self.vy)
+
+        self.trail.append(self.rect.center)
+        if len(self.trail) > 7:
+            self.trail.pop(0)
+
+    def _rescale_velocity(self):
+        direction = 1 if self.vx >= 0 else -1
+        self.vx = abs(self.vx) * direction
+        self.vy = self.vy
+
+    def apply_speed(self, kind):
+        now = pygame.time.get_ticks() / 1000.0
+        direction = 1 if self.vx >= 0 else -1
+        if kind == "SLOW":
+            self.speed_scale = 0.68
+        elif kind == "FAST":
+            self.speed_scale = 1.38
+        self.vx = BASE_SPEED_X * self.speed_scale * direction
+        self.vy = max(-5.5, min(5.5, self.vy * self.speed_scale))
+        self.effect_kind = kind
+        self.effect_until = now + POWERUP_TYPES[kind]["duration"]
+
+    def draw(self, surface):
+        now = pygame.time.get_ticks() / 1000.0
+        if now < self.invisible_until:
+            # Briefly invisible, but still fully active for collisions.
+            return
+        for i, pos in enumerate(self.trail[:-1]):
+            alpha_color = (20 + i * 3, 80 + i * 8, 110 + i * 10)
+            pygame.draw.circle(surface, alpha_color, pos, max(2, i + 2))
+        pygame.draw.circle(surface, CYAN, self.rect.center, BALL_SIZE // 2 + 5, 2)
+        pygame.draw.ellipse(surface, WHITE, self.rect)
+
+
+class PowerUp:
+    def __init__(self):
+        self.kind = random.choice(list(POWERUP_TYPES.keys()))
+        self.rect = pygame.Rect(0, 0, 34, 34)
+        self.rect.center = (
+            random.randint(WIDTH // 4, WIDTH * 3 // 4),
+            random.randint(90, HEIGHT - 90),
+        )
+        self.created = pygame.time.get_ticks() / 1000.0
+        self.color = POWERUP_TYPES[self.kind]["color"]
+
+    def draw(self, surface):
+        now = pygame.time.get_ticks() / 1000.0
+        pulse = 2 + int(2 * math.sin(now * 5))
+        pygame.draw.circle(surface, self.color, self.rect.center, 21 + pulse, 2)
+        pygame.draw.rect(surface, self.color, self.rect, 2, border_radius=7)
+        label = TINY_FONT.render(self.kind, True, WHITE)
+        surface.blit(label, label.get_rect(center=self.rect.center))
+
+
+def make_ball(direction=1):
+    return Ball(direction=direction)
+
+
+def reset_rally(direction=1):
+    global balls, powerups, spawn_timer, active_effects
+    balls = [make_ball(direction)]
+    powerups = []
+    spawn_timer = random.uniform(3.0, 5.0)
+    active_effects = {1: [], 2: []}
+
+
+def reset_game():
+    global left_score, right_score, paused, game_over, scene, last_point_text
+    left_score = 0
+    right_score = 0
+    paused = False
+    game_over = False
+    last_point_text = ""
+    left_paddle.centery = HEIGHT // 2
+    right_paddle.centery = HEIGHT // 2
+    reset_rally(1)
+    scene = "game"
+
+
+def add_powerup_effect(ball, owner, kind):
+    global balls
+    if kind in ("SLOW", "FAST"):
+        ball.apply_speed(kind)
+    elif kind == "INVIS":
+        ball.invisible_until = pygame.time.get_ticks() / 1000.0 + 1.0
+    elif kind == "MULTI" and len(balls) == 1:
+        # The original ball keeps its current speed. The new ball is deliberately slower.
+        new_direction = -1 if ball.vx >= 0 else 1
+        new_ball = Ball(
+            x=ball.rect.centerx,
+            y=ball.rect.centery,
+            direction=new_direction,
+            speed_scale=0.68,
+            angle=random.choice([-0.9, -0.55, 0.55, 0.9]),
+        )
+        balls.append(new_ball)
+
+
+def collect_powerup(ball, powerup):
+    # Award to the player on the side the ball is moving AWAY FROM:
+    # left-to-right => Player 1 (left); right-to-left => Player 2 (right).
+    owner = 1 if ball.vx > 0 else 2
+    add_powerup_effect(ball, owner, powerup.kind)
+    powerups.remove(powerup)
+
+
+def score_point(scoring_player):
+    global left_score, right_score, game_over, last_point_text, message_timer
+    if scoring_player == 1:
+        left_score += 1
+        last_point_text = "PLAYER 1 SCORES"
+    else:
+        right_score += 1
+        last_point_text = "PLAYER 2 SCORES"
+    message_timer = 0.9
+    reset_rally(-1 if scoring_player == 1 else 1)
+    if left_score >= WINNING_SCORE or right_score >= WINNING_SCORE:
+        game_over = True
+
+
+def draw_background():
+    SCREEN.fill(BG)
+    for x in range(0, WIDTH, 40):
+        pygame.draw.line(SCREEN, GRID, (x, 0), (x, HEIGHT), 1)
+    for y in range(0, HEIGHT, 40):
+        pygame.draw.line(SCREEN, GRID, (0, y), (WIDTH, y), 1)
+    pygame.draw.line(SCREEN, (45, 65, 105), (WIDTH // 2, 18), (WIDTH // 2, HEIGHT - 18), 2)
+    for y in range(20, HEIGHT, 24):
+        pygame.draw.line(SCREEN, (25, 37, 68), (WIDTH // 2 - 2, y), (WIDTH // 2 + 2, y + 10), 2)
+
+
+def draw_text_center(text, font, color, y):
+    image = font.render(text, True, color)
+    SCREEN.blit(image, image.get_rect(center=(WIDTH // 2, y)))
+
+
+def draw_game():
+    draw_background()
+    pygame.draw.rect(SCREEN, CYAN, left_paddle, border_radius=7)
+    pygame.draw.rect(SCREEN, PINK, right_paddle, border_radius=7)
+    pygame.draw.rect(SCREEN, (15, 65, 80), left_paddle.inflate(8, 8), 2, border_radius=9)
+    pygame.draw.rect(SCREEN, (75, 25, 65), right_paddle.inflate(8, 8), 2, border_radius=9)
+
+    for powerup in powerups:
+        powerup.draw(SCREEN)
+    for ball in balls:
+        ball.draw(SCREEN)
+
+    draw_text_center(str(left_score), FONT, CYAN, 62)
+    draw_text_center(str(right_score), FONT, PINK, 62)
+    SCREEN.blit(SMALL_FONT.render("PLAYER 1", True, CYAN), (WIDTH // 2 - 180, 35))
+    SCREEN.blit(SMALL_FONT.render("PLAYER 2", True, PINK), (WIDTH // 2 + 85, 35))
+
+    controls = "P1 W/S   |   P2 UP/DOWN   |   SPACE PAUSE   |   ESC MENU"
+    draw_text_center(controls, TINY_FONT, MUTED, HEIGHT - 20)
+
+    if len(balls) > 1:
+        tag = SMALL_FONT.render("MULTI-BALL", True, PURPLE)
+        SCREEN.blit(tag, tag.get_rect(center=(WIDTH // 2, 112)))
+
+    if message_timer > 0:
+        draw_text_center(last_point_text, SMALL_FONT, WHITE, HEIGHT // 2 - 55)
+
+    if paused:
+        draw_text_center("PAUSED", FONT, WHITE, HEIGHT // 2)
+        draw_text_center("Press SPACE to resume", SMALL_FONT, MUTED, HEIGHT // 2 + 45)
+
+    if game_over:
+        winner = "PLAYER 1 WINS!" if left_score >= WINNING_SCORE else "PLAYER 2 WINS!"
+        draw_text_center(winner, FONT, YELLOW, HEIGHT // 2 - 20)
+        draw_text_center("Press R to play again  |  ESC for menu", SMALL_FONT, WHITE, HEIGHT // 2 + 35)
+
+
+def draw_menu():
+    draw_background()
+    draw_text_center("NEON PONG", FONT, CYAN, 155)
+    draw_text_center("ARCADE EDITION", SMALL_FONT, PINK, 205)
+    draw_text_center("PRESS ENTER TO START", MED_FONT, WHITE, 330)
+    draw_text_center("HOW TO PLAY: H", SMALL_FONT, MUTED, 390)
+    draw_text_center("ESC TO QUIT", SMALL_FONT, MUTED, 430)
+    draw_text_center("FIRST TO 7 POINTS WINS", TINY_FONT, PURPLE, 510)
+
+
+def draw_instructions():
+    draw_background()
+    draw_text_center("HOW TO PLAY", FONT, CYAN, 95)
     lines = [
-        "Player 1 moves with W and S.",
-        "Player 2 moves with the UP and DOWN arrows.",
-        "First player to 7 points wins.",
-        "Collect a glowing power-up with your paddle.",
-        "WIDE enlarges your paddle. SLOW slows the ball.",
-        "BOOST makes the ball faster. Effects last 6 seconds.",
-        "Press ENTER or ESC to return to the menu."
+        ("PLAYER 1", "W / S", CYAN),
+        ("PLAYER 2", "UP / DOWN", PINK),
+        ("PAUSE", "SPACE", WHITE),
+        ("MENU", "ESC", WHITE),
+        ("SLOW / FAST", "Changes the ball speed for 6 seconds", CYAN),
+        ("MULTI-BALL", "Adds a second, slower ball", PURPLE),
+        ("INVISIBILITY", "Hides the ball for 1 second; collisions still count", PINK),
     ]
-    for i, line in enumerate(lines):
-        text(line, small_font, WHITE if i < 3 else MUTED, (W // 2, 195 + i * 43))
+    y = 180
+    for heading, detail, color in lines:
+        left = MED_FONT.render(heading, True, color)
+        right = SMALL_FONT.render(detail, True, WHITE)
+        SCREEN.blit(left, (180, y))
+        SCREEN.blit(right, (470, y + 7))
+        y += 48
+    draw_text_center("POWER-UPS ARE COLLECTED BY THE BALL", SMALL_FONT, YELLOW, 545)
+    draw_text_center("Press H or ESC to return", TINY_FONT, MUTED, 585)
 
-def draw_game(left, right, ball, scores, power, effects, paused, over, winner, t):
-    background(t)
-    for paddle, color in ((left, CYAN), (right, PINK)):
-        pygame.draw.rect(screen, color, paddle.inflate(10, 10), 2, border_radius=7)
-        pygame.draw.rect(screen, WHITE, paddle, border_radius=5)
-    pygame.draw.circle(screen, CYAN, ball.center, 16, 2)
-    pygame.draw.ellipse(screen, WHITE, ball)
-    text(str(scores[0]), title_font, CYAN, (W // 2 - 90, 78))
-    text(str(scores[1]), title_font, PINK, (W // 2 + 90, 78))
-    if power:
-        x, y, kind, color = power
-        pygame.draw.circle(screen, color, (int(x), int(y)), 22, 3)
-        pygame.draw.circle(screen, color, (int(x), int(y)), 16)
-        text({"WIDE": "W", "SLOW": "S", "BOOST": "B"}[kind], small_font, BG, (int(x), int(y)))
-    for player, effect in effects.items():
-        if effect:
-            color = CYAN if player == 0 else PINK
-            text(f"P{player+1} {effect[0]} {max(0, effect[1]):.1f}s", small_font,
-                 color, (145 if player == 0 else W - 145, 32))
-    text("SPACE: PAUSE     ESC: MENU     R: REMATCH", small_font, MUTED, (W // 2, H - 24))
-    if paused or over:
-        shade = pygame.Surface((W, H), pygame.SRCALPHA)
-        shade.fill((0, 0, 0, 180))
-        screen.blit(shade, (0, 0))
-        if over:
-            text(f"PLAYER {winner} WINS!", large_font, YELLOW, (W // 2, H // 2 - 30))
-            text("ENTER: MENU     R: REMATCH", small_font, WHITE, (W // 2, H // 2 + 35))
-        else:
-            text("PAUSED", large_font, CYAN, (W // 2, H // 2))
 
-def main():
-    state, selection = "menu", 0
-    left = pygame.Rect(42, H // 2 - 52, 14, 104)
-    right = pygame.Rect(W - 56, H // 2 - 52, 14, 104)
-    ball, vx, vy = fresh_ball()
-    scores = [0, 0]
-    effects = {0: None, 1: None}
-    power = None
-    power_timer = 7.0
-    paused = over = False
-    winner = 0
+def update_game(dt):
+    global spawn_timer, message_timer
+    if message_timer > 0:
+        message_timer = max(0, message_timer - dt)
 
-    def reset():
-        nonlocal left, right, ball, vx, vy, scores, effects, power, power_timer, paused, over, winner
-        left = pygame.Rect(42, H // 2 - 52, 14, 104)
-        right = pygame.Rect(W - 56, H // 2 - 52, 14, 104)
-        ball, vx, vy = fresh_ball()
-        scores, effects, power, power_timer = [0, 0], {0: None, 1: None}, None, 7.0
-        paused = over = False
-        winner = 0
+    keys = pygame.key.get_pressed()
+    if keys[pygame.K_w]:
+        left_paddle.y -= PADDLE_SPEED
+    if keys[pygame.K_s]:
+        left_paddle.y += PADDLE_SPEED
+    if keys[pygame.K_UP]:
+        right_paddle.y -= PADDLE_SPEED
+    if keys[pygame.K_DOWN]:
+        right_paddle.y += PADDLE_SPEED
 
-    running = True
-    while running:
-        dt = clock.tick(FPS) / 1000
-        t = pygame.time.get_ticks() / 1000
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
-            elif event.type == pygame.KEYDOWN:
-                if state == "menu":
-                    if event.key in (pygame.K_UP, pygame.K_w):
-                        selection = (selection - 1) % 3
-                    elif event.key in (pygame.K_DOWN, pygame.K_s):
-                        selection = (selection + 1) % 3
-                    elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                        if selection == 0:
-                            reset()
-                            state = "game"
-                        elif selection == 1:
-                            state = "help"
-                        else:
-                            running = False
-                    elif event.key == pygame.K_ESCAPE:
-                        running = False
-                elif state == "help":
-                    if event.key in (pygame.K_RETURN, pygame.K_ESCAPE, pygame.K_SPACE):
-                        state = "menu"
-                else:
-                    if event.key == pygame.K_ESCAPE:
-                        state = "menu"
-                    elif event.key == pygame.K_SPACE and not over:
-                        paused = not paused
-                    elif event.key == pygame.K_r:
-                        reset()
-                    elif event.key == pygame.K_RETURN and over:
-                        state = "menu"
+    left_paddle.top = max(14, left_paddle.top)
+    left_paddle.bottom = min(HEIGHT - 14, left_paddle.bottom)
+    right_paddle.top = max(14, right_paddle.top)
+    right_paddle.bottom = min(HEIGHT - 14, right_paddle.bottom)
 
-        if state == "menu":
-            rects = draw_menu(selection, t)
-            mouse = pygame.mouse.get_pos()
-            for i, r in enumerate(rects):
-                if r.collidepoint(mouse):
-                    selection = i
-            if pygame.mouse.get_pressed()[0] and rects[selection].collidepoint(mouse):
-                if selection == 0:
-                    reset()
-                    state = "game"
-                elif selection == 1:
-                    state = "help"
-                else:
-                    running = False
-        elif state == "help":
-            draw_help(t)
-        else:
-            if not paused and not over:
-                keys = pygame.key.get_pressed()
-                if keys[pygame.K_w]: left.y -= 7
-                if keys[pygame.K_s]: left.y += 7
-                if keys[pygame.K_UP]: right.y -= 7
-                if keys[pygame.K_DOWN]: right.y += 7
+    for ball in list(balls):
+        ball.update(dt)
 
-                for player, paddle in ((0, left), (1, right)):
-                    effect = effects[player]
-                    if effect:
-                        effect[1] -= dt
-                        if effect[1] <= 0:
-                            effects[player] = None
-                    paddle.height = 160 if effects[player] and effects[player][0] == "WIDE" else 104
-                    paddle.clamp_ip(pygame.Rect(0, 0, W, H))
+        if ball.rect.colliderect(left_paddle) and ball.vx < 0:
+            ball.rect.left = left_paddle.right
+            ball.vx = abs(ball.vx) * 1.035
+            offset = (ball.rect.centery - left_paddle.centery) / (PADDLE_H / 2)
+            ball.vy += offset * 1.35
+            ball.vy = max(-6.5, min(6.5, ball.vy))
 
-                factor = 1.0
-                if any(e and e[0] == "SLOW" for e in effects.values()): factor *= .68
-                if any(e and e[0] == "BOOST" for e in effects.values()): factor *= 1.35
-                ball.x += round(vx * factor)
-                ball.y += round(vy * factor)
+        if ball.rect.colliderect(right_paddle) and ball.vx > 0:
+            ball.rect.right = right_paddle.left
+            ball.vx = -abs(ball.vx) * 1.035
+            offset = (ball.rect.centery - right_paddle.centery) / (PADDLE_H / 2)
+            ball.vy += offset * 1.35
+            ball.vy = max(-6.5, min(6.5, ball.vy))
 
-                if ball.top <= 0 or ball.bottom >= H:
-                    vy *= -1
-                    ball.clamp_ip(pygame.Rect(0, 0, W, H))
-                    sfx("wall")
-                if ball.colliderect(left) and vx < 0:
-                    ball.left = left.right
-                    vx = abs(vx) * 1.035
-                    vy += (ball.centery - left.centery) / 24
-                    sfx("hit")
-                if ball.colliderect(right) and vx > 0:
-                    ball.right = right.left
-                    vx = -abs(vx) * 1.035
-                    vy += (ball.centery - right.centery) / 24
-                    sfx("hit")
-                vy = max(-8, min(8, vy))
+        for powerup in list(powerups):
+            if ball.rect.colliderect(powerup.rect):
+                collect_powerup(ball, powerup)
+                break
 
-                if power is None:
-                    power_timer -= dt
-                    if power_timer <= 0:
-                        kind, color = random.choice([("WIDE", CYAN), ("SLOW", PURPLE), ("BOOST", PINK)])
-                        power = [W // 2 + random.randint(-90, 90), random.randint(100, H - 100), kind, color]
-                        power_timer = random.uniform(10, 14)
-                else:
-                    power[1] += math.sin(t * 4) * .4
-                    if ball.collidepoint(int(power[0]), int(power[1])):
-                        player = 0 if ball.centerx < W // 2 else 1
-                        effects[player] = [power[2], 6.0]
-                        power = None
-                        sfx("power")
+        # A point ends the rally immediately. If two balls are active, only
+        # the first ball to cross a boundary can score; all balls are reset.
+        if ball.rect.right < 0:
+            score_point(2)
+            return
+        if ball.rect.left > WIDTH:
+            score_point(1)
+            return
 
-                if ball.right < 0:
-                    scores[1] += 1
-                    ball, vx, vy = fresh_ball(1)
-                    power = None
-                    sfx("score")
-                elif ball.left > W:
-                    scores[0] += 1
-                    ball, vx, vy = fresh_ball(-1)
-                    power = None
-                    sfx("score")
-                if max(scores) >= WIN_SCORE:
-                    over = True
-                    winner = 1 if scores[0] > scores[1] else 2
-                    sfx("win")
+    spawn_timer -= dt
+    if spawn_timer <= 0 and len(powerups) < 2:
+        powerups.append(PowerUp())
+        spawn_timer = random.uniform(5.0, 8.0)
 
-            draw_game(left, right, ball, scores, power, effects, paused, over, winner, t)
-        pygame.display.flip()
+    now = pygame.time.get_ticks() / 1000.0
+    powerups[:] = [p for p in powerups if now - p.created < 10.0]
 
-    pygame.quit()
-    sys.exit()
 
-if __name__ == "__main__":
-    main()
+reset_rally(1)
+
+while True:
+    dt = CLOCK.tick(FPS) / 1000.0
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            pygame.quit()
+            sys.exit()
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                if scene == "menu":
+                    pygame.quit()
+                    sys.exit()
+                scene = "menu"
+                paused = False
+            elif scene == "menu":
+                if event.key == pygame.K_RETURN:
+                    reset_game()
+                elif event.key == pygame.K_h:
+                    scene = "instructions"
+            elif scene == "instructions":
+                if event.key in (pygame.K_h, pygame.K_RETURN):
+                    scene = "menu"
+            elif scene == "game":
+                if event.key == pygame.K_SPACE and not game_over:
+                    paused = not paused
+                elif event.key == pygame.K_r and game_over:
+                    reset_game()
+
+    if scene == "menu":
+        draw_menu()
+    elif scene == "instructions":
+        draw_instructions()
+    elif scene == "game":
+        if not paused and not game_over:
+            update_game(dt)
+        draw_game()
+
+    pygame.display.flip()
