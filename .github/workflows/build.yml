@@ -1,35 +1,31 @@
-name: Build Pong for Windows
+name: Build Neon Pong for Windows
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+      - "feature/**"
 
 jobs:
   build:
     runs-on: windows-latest
-
     steps:
       - name: Check out project
         uses: actions/checkout@v4
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install pygame pyinstaller
-
       - name: Build Windows executable
-        run: |
-          pyinstaller --onefile --windowed --name Pong pong.py
-
+        run: pyinstaller --clean --onefile --windowed --name NeonPong pong.py
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
-          name: Pong-Windows
-          path: dist/Pong.exe
+          name: NeonPong-Windows
+          path: dist/NeonPong.exe
+          if-no-files-found: error
