@@ -132,16 +132,35 @@ class Ball:
             # Briefly invisible, but still fully active for collisions.
             return
         for i, pos in enumerate(self.trail[:-1]):
-            alpha_color = (20 + i * 3, 80 + i * 8, 110 + i * 10)
-            pygame.draw.circle(surface, alpha_color, pos, max(2, i + 2))
-        pygame.draw.circle(surface, CYAN, self.rect.center, BALL_SIZE // 2 + 5, 2)
-        pygame.draw.ellipse(surface, WHITE, self.rect)
+            trail_color = (20 + i * 3, 80 + i * 8, 110 + i * 10)
+            pygame.draw.circle(surface, trail_color, pos, max(2, i + 2))
+
+        # A compact animated tornado replaces the plain Pong ball.
+        cx, cy = self.rect.center
+        spin = now * 5.5
+        cloud_y = cy - 5
+        pygame.draw.circle(surface, (95, 220, 245), (cx - 5, cloud_y), 5)
+        pygame.draw.circle(surface, (175, 245, 255), (cx + 1, cloud_y - 2), 6)
+        pygame.draw.circle(surface, (95, 220, 245), (cx + 6, cloud_y + 1), 4)
+        funnel = [(cx - 7, cy - 3), (cx + 7, cy - 3),
+                  (cx + 3, cy + 7), (cx + 1, cy + 10),
+                  (cx - 1, cy + 10), (cx - 3, cy + 7)]
+        pygame.draw.polygon(surface, CYAN, funnel)
+        pygame.draw.polygon(surface, WHITE, [(cx - 4, cy), (cx + 4, cy),
+                                             (cx + 1, cy + 6), (cx - 1, cy + 6)])
+        # Small rotating wind streaks make the funnel read as a tornado.
+        for radius, phase in ((8, 0.0), (5, 2.2)):
+            a = spin + phase
+            start = (cx + math.cos(a) * radius, cy + math.sin(a) * radius * 0.55)
+            end = (cx + math.cos(a + 1.0) * (radius - 2),
+                   cy + math.sin(a + 1.0) * (radius - 2) * 0.55)
+            pygame.draw.line(surface, WHITE, start, end, 2)
 
 
 class PowerUp:
     def __init__(self):
         self.kind = random.choice(list(POWERUP_TYPES.keys()))
-        self.rect = pygame.Rect(0, 0, 34, 34)
+        self.rect = pygame.Rect(0, 0, 28, 28)
         self.rect.center = (
             random.randint(WIDTH // 4, WIDTH * 3 // 4),
             random.randint(90, HEIGHT - 90),
@@ -151,11 +170,29 @@ class PowerUp:
 
     def draw(self, surface):
         now = pygame.time.get_ticks() / 1000.0
-        pulse = 2 + int(2 * math.sin(now * 5))
-        pygame.draw.circle(surface, self.color, self.rect.center, 21 + pulse, 2)
-        pygame.draw.rect(surface, self.color, self.rect, 2, border_radius=7)
-        label = TINY_FONT.render(self.kind, True, WHITE)
-        surface.blit(label, label.get_rect(center=self.rect.center))
+        pulse = 1 + int(1.5 * math.sin(now * 5))
+        cx, cy = self.rect.center
+        # Keep the pickup compact: a small neon halo around a tiny Miku-inspired
+        # chibi sprite. Hair color is the visual identifier for each power-up.
+        pygame.draw.circle(surface, self.color, (cx, cy), 17 + pulse, 1)
+        hair = {
+            "SLOW": (55, 225, 255),       # aqua
+            "FAST": (255, 190, 65),       # golden orange
+            "MULTI": (175, 105, 255),     # violet
+            "INVIS": (255, 90, 190),      # pink
+        }[self.kind]
+
+        # Twin tails, head, face and tiny outfit; all drawn in-game so no
+        # external image assets are required.
+        pygame.draw.line(surface, hair, (cx - 5, cy - 1), (cx - 9, cy + 7), 3)
+        pygame.draw.line(surface, hair, (cx + 5, cy - 1), (cx + 9, cy + 7), 3)
+        pygame.draw.ellipse(surface, hair, (cx - 8, cy - 10, 16, 14))
+        pygame.draw.ellipse(surface, (255, 220, 205), (cx - 5, cy - 7, 10, 10))
+        pygame.draw.rect(surface, (35, 45, 75), (cx - 5, cy + 3, 10, 9), border_radius=3)
+        pygame.draw.line(surface, CYAN if self.kind != "INVIS" else PINK,
+                         (cx - 4, cy + 5), (cx + 4, cy + 5), 2)
+        pygame.draw.circle(surface, WHITE, (cx - 2, cy - 3), 1)
+        pygame.draw.circle(surface, WHITE, (cx + 2, cy - 3), 1)
 
 
 def make_ball(direction=1):
